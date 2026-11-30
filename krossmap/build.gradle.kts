@@ -68,9 +68,10 @@ kotlin {
         commonMain {
             dependencies {
                 implementation(libs.kotlin.stdlib)
-                implementation(compose.runtime)
-                implementation(compose.foundation)
-                implementation(compose.ui)
+                // Compose types (Modifier, Color, Dp, ImageVector, ...) are part of the public API.
+                api(compose.runtime)
+                api(compose.foundation)
+                api(compose.ui)
                 implementation(libs.androidx.lifecycle.runtimeCompose)
             }
         }
@@ -118,7 +119,7 @@ kotlin {
         )
         pom {
             name.set("KrossMap")
-            description.set("A simple and customizable Map library for Kotlin Multiplatform (KMP) projects, supporting marker rendering, camera movement, and cross-platform compatibility.")
+            description.set("Compose Multiplatform maps for Android and iOS: Google Maps and Apple MapKit behind one declarative API, with markers, shapes, camera control, location and native map controls.")
             inceptionYear.set("2025")
             url.set("https://github.com/farimarwat/KrossMap")
 
