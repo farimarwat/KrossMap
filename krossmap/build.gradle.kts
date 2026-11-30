@@ -7,6 +7,12 @@ plugins {
 }
 
 kotlin {
+    // Every public declaration must say so: nothing leaks into the API by accident.
+    explicitApi()
+
+    compilerOptions {
+        freeCompilerArgs.add("-Xexpect-actual-classes")
+    }
 
     // Target declarations - add or remove as needed below. These define
     // which platforms this KMP module supports.
@@ -64,11 +70,7 @@ kotlin {
                 implementation(libs.kotlin.stdlib)
                 implementation(compose.runtime)
                 implementation(compose.foundation)
-                implementation(compose.material3)
                 implementation(compose.ui)
-                implementation(compose.components.resources)
-                implementation(compose.components.uiToolingPreview)
-                implementation(libs.androidx.lifecycle.viewmodel)
                 implementation(libs.androidx.lifecycle.runtimeCompose)
             }
         }
@@ -82,8 +84,9 @@ kotlin {
         androidMain {
             dependencies {
                 implementation(libs.maps.compose)
-                implementation(libs.maps.compose.utils)
+                implementation(compose.material3)
                 implementation(libs.play.services.maps)
+                implementation(libs.androidx.core.ktx)
                 implementation(libs.play.services.location)
             }
         }
@@ -111,7 +114,7 @@ kotlin {
         coordinates(
             groupId = "io.github.farimarwat",
             artifactId = "krossmap",
-            version = "1.3"
+            version = "2.0"
         )
         pom {
             name.set("KrossMap")

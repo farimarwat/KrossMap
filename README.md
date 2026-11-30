@@ -1,17 +1,19 @@
 ## 🗺️ KrossMap
 
-**KrossMap** is a lightweight, cross-platform Maps library designed for **Kotlin Multiplatform (KMP)**. It provides an easy and consistent API for working with maps, markers, polylines, and camera movements across Android and iOS — all using **Jetpack Compose** and **SwiftUI Compose Interop**.
+**KrossMap** is a Kotlin Multiplatform maps library for **Compose Multiplatform**. One Compose API draws **Google Maps on Android** and **Apple MapKit on iOS**, natively on each platform, with markers, shapes, camera control, location and native map controls.
 
 Whether you're building a delivery app, ride tracker, or location-based feature, **KrossMap** simplifies the map experience with powerful abstractions and built-in utilities.
 
 ### 🚀 Features
 
-- 🧭 Marker rendering & animation  
-- 📍 Current location tracking  
-- 📷 Camera control & animation  
-- 🛣️ Polyline (route) support  
-- 💡 Jetpack Compose friendly  
-- 🌍 Kotlin Multiplatform Ready (Android & iOS)
+- 🧩 Declarative content: `Marker`, `Polyline`, `Polygon`, `Circle` inside `KrossMap { }`
+- 🧭 Animated markers that point along their heading, with labels
+- 📷 Camera you can read, animate, and fit to bounds; follow mode like Google Maps / Apple Maps
+- 📍 Location state with heading, permission status and errors, plus the native location dot
+- 🔘 Native controls: Liquid Glass buttons on iOS 26, Material 3 on Android
+- 👆 Map, marker and shape tap events
+- 🌗 Map types, dark mode, custom styling, zoom limits, content padding
+- 🌍 Kotlin Multiplatform: Android & iOS
 
 ### 📦 Dependency
 
@@ -19,185 +21,143 @@ To add **KrossMap** to your project, include the following in your **shared modu
 
 ```kotlin
 dependencies {
-    implementation("io.github.farimarwat:krossmap:1.3")
+    implementation("io.github.farimarwat:krossmap:2.0")
 }
-
 ```
 
-# 📍 KrossMap: Getting Started Guide
+Requires **Kotlin 2.3.21** or newer. On Android, add your Google Maps API key to the manifest
+(`com.google.android.geo.API_KEY`). The library does not ask for location permission itself; request
+it in your app (the demo uses moko-permissions).
 
-Welcome to **KrossMap**, a Kotlin Multiplatform mapping library designed for modern Compose applications.
+# 📍 Getting Started
 
-This guide will walk you through the **basic usage** of `KrossMap`, including setting up the map, controlling the camera, adding markers and polylines, receiving location updates, and enabling 3D tilt view.
-
----
-
-## 🧭 1. Setup Camera & Map State
-
-Before rendering the map, you need to initialize two states:
-
-- `KrossMapState`: manages markers, polylines, and location.
-- `KrossCameraPositionState`: controls camera tilt, zoom, and animations.
+## 1. Show a map
 
 ```kotlin
-// Initialize camera and map state
-val mapState = rememberKrossMapState()
-val cameraState = rememberKrossCameraPositionState(
-    latitude = 32.60370,
-    longitude = 70.92179,
-    zoom = 17f,
-    cameraFollow = true
+val camera = rememberKrossCameraPositionState(latitude = 32.6037, longitude = 70.9217, zoom = 15f)
+
+KrossMap(
+    modifier = Modifier.fillMaxSize(),
+    cameraPositionState = camera,
 )
 ```
 
----
+## 2. Add markers and shapes
 
-## 🗺️ 2. Show the Map
+Everything inside `KrossMap { }` is on the map; remove it from the composition and it leaves the map.
 
-Use the `KrossMap` composable to render the map using the states.
+```kotlin
+KrossMap(cameraPositionState = camera) {
+    Marker(
+        state = rememberKrossMarkerState(KrossCoordinate(32.6037, 70.9217)),
+        title = "Shop",
+        icon = KrossMarkerIcon.Vector(Icons.Default.Store, tint = Color.Red),
+        onClick = { println("Shop tapped"); true },
+    )
+    Polyline(points = route, color = Color.Blue, width = 6.dp)
+    Polyline(points = walk, color = Color.Gray, width = 4.dp, dashLength = 8.dp)
+    Polygon(points = area, fillColor = Color.Red.copy(alpha = 0.25f), strokeColor = Color.Red, holes = listOf(courtyard))
+    Circle(center = start, radiusMeters = 150.0, fillColor = Color.Green.copy(alpha = 0.2f))
+}
+```
+
+Marker icons can be PNG bytes (`KrossMarkerIcon.Bytes`), an `ImageBitmap`, an `ImageVector` or any `Painter`.
+Set `markerState.position` to move a marker; the move is animated (`animationMillis`, default 1000).
+
+## 3. Location, following and controls
+
+```kotlin
+val location = rememberKrossLocationState()
+val player = rememberKrossMarkerState(start)
+LaunchedEffect(location.currentLocation) { location.currentLocation?.let { player.position = it } }
+
+KrossMap(
+    cameraPositionState = camera,
+    locationState = location,
+    properties = KrossMapProperties(showMyLocation = true),
+    controls = listOf(KrossMapControl.MyLocation, KrossMapControl.Toggle3D, KrossMapControl.Follow),
+) {
+    Marker(state = player, title = "Me", icon = carIcon, rotation = location.currentLocation?.bearing ?: 0f)
+}
+```
+
+- `KrossMapControl.Follow` starts location updates and makes the camera follow position and heading;
+  dragging the map turns following off.
+- `location.currentLocation`, `isUpdating`, `hasPermission` and `locationError` are Compose state.
+  Updates pause in the background and stop when the state leaves composition.
+- Add your own buttons with `KrossMapControl.Custom(id, iosSymbol, icon, contentDescription, onClick = { })`.
+
+## 4. Camera
+
+```kotlin
+scope.launch { camera.animateCamera(latitude = lat, longitude = lng, zoom = 17f, tilt = 45f) }
+camera.moveCamera(zoom = 12f)                       // no animation
+scope.launch { camera.animateToBounds(route) }       // fit points on screen
+Text("zoom ${camera.position.zoom}")                 // live position; camera.isMoving too
+```
+
+## 5. Appearance and events
 
 ```kotlin
 KrossMap(
-    modifier = Modifier.fillMaxSize(),
-    mapState = mapState,
-    cameraPositionState = cameraState,
-    properties = KrossMapPropertiesDefaults.defaults(),
-    mapSettings = {
-        //This can be your own composable which will be drawn on bottom-right
-        MapSettings(
-            tilt = cameraState.tilt,
-            navigation = navigation,
-            onCurrentLocationClicked = {
-                mapState.requestCurrentLocation()
-            },
-            toggle3DViewClicked = {
-                scope.launch {
-                    cameraState.tilt = if (cameraState.tilt > 0) 0f else 60f
-                    cameraState.animateCamera(tilt = cameraState.tilt)
-                }
-            },
-            toggleNavigation = {
-                navigation = !navigation
-            }
-        )
-    }
-)
-```
-
----
-
-## 📌 3. Add a Marker
-
-You can add a marker to any coordinate using `KrossMarker`.
-
-```kotlin
-val marker = KrossMarker(
-    coordinate = KrossCoordinate(32.60370, 70.92179),
-    title = "My Marker",
-    icon = Res.readBytes("drawable/ic_tracker.png")
-)
-
-mapState.addOrUpdateMarker(marker)
-```
-
-To update it dynamically (e.g. with location changes):
-
-```kotlin
-mapState.onUpdateLocation = { newCoord ->
-    val updatedMarker = marker.copy(coordinate = newCoord)
-    mapState.addOrUpdateMarker(updatedMarker)
-}
-```
-
----
-
-## 📈 4. Draw a Polyline
-
-Polylines can represent routes or paths.
-
-```kotlin
-val polyline = KrossPolyLine(
-    points = listOf(
-        KrossCoordinate(32.6037, 70.9215),
-        KrossCoordinate(32.6038, 70.9220),
-        KrossCoordinate(32.6039, 70.9225),
+    cameraPositionState = camera,
+    properties = KrossMapProperties(
+        mapType = KrossMapType.Hybrid,
+        colorScheme = KrossMapColorScheme.System,   // or Light / Dark
+        maxZoom = 19f,
+        showTraffic = true,
     ),
-    title = "Route Path",
-    color = Color.Blue,
-    width = 50f
+    contentPadding = PaddingValues(bottom = 120.dp), // keep controls and logo above a bottom sheet
+    onMapClick = { coordinate -> },
+    onMapLongClick = { coordinate -> },
+    onCameraIdle = { position -> },
 )
-
-mapState.addPolyLine(polyline)
 ```
 
----
-
-## 📡 5. Get Current Location Updates
-
-To track user movement in real-time:
-
-```kotlin
-// Starts automatic location updates
-mapState.startLocationUpdate()
-
-// Stops updates when not needed
-mapState.stopLocationUpdate()
-
-// Callback when location changes
-mapState.onUpdateLocation = { newLocation ->
-    // Example: move marker to new location
-    val updated = currentMarker.copy(coordinate = newLocation)
-    mapState.addOrUpdateMarker(updated)
-}
-```
-
-You can also request a one-time location:
-
-```kotlin
-mapState.requestCurrentLocation()
-```
-
----
-
-## 🎛️ 6. Enable 3D View (Tilt)
-
-To toggle 3D tilt effect on the camera:
-
-```kotlin
-scope.launch {
-    cameraState.tilt = if (cameraState.tilt > 0) 0f else 60f
-    cameraState.animateCamera(tilt = cameraState.tilt)
-}
-```
-
-You can bind this to a button to allow toggling:
-
-```kotlin
-IconButton(onClick = {
-    scope.launch {
-        cameraState.tilt = if (cameraState.tilt > 0) 0f else 60f
-        cameraState.animateCamera(tilt = cameraState.tilt)
-    }
-}) {
-    Icon(...) // Use a 3D icon
-}
-```
-
----
-
-✅ That's it! You've now covered:
-
-- Camera & map state setup  
-- Displaying the map  
-- Adding markers & polylines  
-- Location tracking  
-- 3D tilt camera view
-
-Explore more by checking out the individual class documentation or experimenting further in your app!
+Platform extras: `androidMapStyleJson` (a Google Maps style) and `iosPointOfInterestCategories`
+(for example `setOf("MKPOICategoryRestaurant")`).
 
 ---
 
 ## Version History
+
+### 🚀 What's New in `KrossMap` v2.0
+
+1. 🧩 **Declarative map content**: `Marker`, `Polyline` (solid or dashed), `Polygon` (with holes) and `Circle`,
+   each with `zIndex` and `onClick`, declared inside `KrossMap { }`.
+2. 📍 **`KrossLocationState`**: location on its own, with heading, `hasPermission`, `isUpdating` and `locationError`;
+   `showMyLocation` shows the native location dot.
+3. 🔘 **Native controls**: My Location, 2D/3D, Follow and custom buttons. Liquid Glass with SF Symbols on iOS 26+
+   (blur material on earlier iOS), Material 3 on Android.
+4. 📷 **Camera**: live `position` and `isMoving`, `moveCamera`, `animateToBounds`; zoom means the same on both platforms;
+   `durationMillis` is respected; following turns off when the user drags the map.
+5. 🌗 **Appearance**: map types, dark mode, custom styles, POI filters, `minZoom`/`maxZoom`, `contentPadding`.
+6. 🏷️ **Consistent markers**: icons centered on their coordinate and rotated to their heading even when the map
+   rotates or tilts; titles in a label underneath on both platforms.
+7. 🛠️ **Reliability**: iOS keeps markers and shapes in sync (add, update, remove); smooth heading without GPS jitter;
+   location stops in the background; line widths in dp look the same on both platforms; no Activity leaks.
+
+### ⬆️ Migrating from 1.x
+
+1.x code keeps compiling and working: `KrossMapState`, `rememberKrossMapState()` and `KrossMap(mapState = …)`
+are deprecated wrappers over the 2.0 API. To migrate:
+
+| 1.x | 2.0 |
+|---|---|
+| `rememberKrossMapState()` | `rememberKrossLocationState()` for location; markers and shapes go in `KrossMap { }` |
+| `mapState.addOrUpdateMarker(KrossMarker(coordinate, title, icon))` | `Marker(state = rememberKrossMarkerState(coordinate), title = title, icon = KrossMarkerIcon.Bytes(icon))` and set `state.position` to move it |
+| `mapState.removeMarker(marker)` | stop declaring the `Marker` |
+| `mapState.addPolyLine(KrossPolyLine(points, color = c, width = w))` | `Polyline(points, color = c, width = w.dp)` |
+| `mapState.startLocationUpdate()` / `stopLocationUpdate()` | `location.startUpdates()` / `stopUpdates()`, or the `Follow` control |
+| `mapState.onUpdateLocation = { }` | read `location.currentLocation` (Compose state) |
+| `KrossMap(mapState = …, onMarkerClick = { })` | `KrossMap(locationState = …) { Marker(onClick = { }) }` |
+| `mapSettings = { MyButtons() }` | `controls = listOf(…)`, or overlay your own UI in a `Box` |
+
+Other changes from 1.3:
+- Polyline width is in **dp** (1.3 used Android pixels: divide old values by about 2.75).
+- Marker icons are centered on their coordinate (on Android they used to sit above it).
+- `KrossCoordinate.bearing` and `KrossMarker.coordinate` are `val` (use `copy()`); `calculateBearing` returns 0–360°.
+- `showTraffic` is off by default; `KrossMapState.currentLocation` is read-only.
 
 ### 🚀 What's New in `KrossMap` v1.3
 

@@ -5,33 +5,53 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.farimarwat.krossmap.model.KrossCameraPosition
 import com.farimarwat.krossmap.model.KrossCoordinate
+import com.farimarwat.krossmap.utils.cameraDistanceToZoom
+import com.farimarwat.krossmap.utils.fitBounds
+import com.farimarwat.krossmap.utils.normalizeBearing
+import com.farimarwat.krossmap.utils.zoomToCameraDistance
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.cinterop.useContents
-import platform.CoreLocation.CLLocationCoordinate2D
+import kotlinx.coroutines.suspendCancellableCoroutine
 import platform.CoreLocation.CLLocationCoordinate2DMake
-import platform.MapKit.MKCoordinateRegionMakeWithDistance
 import platform.MapKit.MKMapCamera
 import platform.MapKit.MKMapView
-import platform.posix.pow
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.ln
-import kotlin.math.log2
-import kotlin.math.pow
+import platform.UIKit.UIScreen
+import platform.UIKit.UIView
+import kotlin.coroutines.resume
 
-actual class KrossCameraPositionState(
-    private var camera: MKMapCamera
+public actual class KrossCameraPositionState internal constructor(
+    initialLatitude: Double,
+    initialLongitude: Double,
+    initialZoom: Float,
+    initialBearing: Float,
+    initialTilt: Float,
 ) {
 
-    actual var tilt by mutableStateOf(0f)
-    private var mapView: MKMapView? = null
-    private var baseDistance: Double = 10000.0
+    public actual var tilt: Float by mutableStateOf(initialTilt)
+    public actual var cameraFollow: Boolean by mutableStateOf(true)
 
-    actual var cameraFollow by mutableStateOf(false)
+    private var currentPosition: KrossCameraPosition by mutableStateOf(
+        KrossCameraPosition(
+            target = KrossCoordinate(initialLatitude, initialLongitude),
+            zoom = initialZoom,
+            bearing = initialBearing,
+            tilt = initialTilt
+        )
+    )
+    public actual val position: KrossCameraPosition get() = currentPosition
+
+    private var moving: Boolean by mutableStateOf(false)
+    public actual val isMoving: Boolean get() = moving
+
+    private var mapView: MKMapView? = null
+
+    /** The starting camera, until it has been applied at the map's real size. */
+    private var pendingStart: KrossCameraPosition? = null
 
     @OptIn(ExperimentalForeignApi::class)
-    actual suspend fun animateCamera(
+    public actual suspend fun animateCamera(
         latitude: Double?,
         longitude: Double?,
         bearing: Float?,
@@ -39,94 +59,165 @@ actual class KrossCameraPositionState(
         zoom: Float?,
         durationMillis: Int
     ) {
-        val currentCamera = mapView?.camera ?: return
-        val currentCoordinate = currentCamera.centerCoordinate ?: return
-        val (lat, lng) = currentCoordinate.useContents { this.latitude to this.longitude }
+        val map = mapView ?: return
+        val newCamera = cameraFor(map, latitude, longitude, bearing, tilt, zoom)
 
-        val coordinate = CLLocationCoordinate2DMake(latitude ?: lat, longitude ?: lng)
+        if (durationMillis <= 0) {
+            map.setCamera(newCamera, animated = false)
+            return
+        }
 
-        // Always calculate distance from base distance, not current distance
-        val distance = zoom?.let { zoomToDistanceFromBase(it) } ?: currentCamera.centerCoordinateDistance
-
-        val newCamera = MKMapCamera.cameraLookingAtCenterCoordinate(
-            centerCoordinate = coordinate,
-            fromDistance = distance,
-            pitch = tilt?.toDouble() ?: currentCamera.pitch,
-            heading = bearing?.toDouble() ?: currentCamera.heading
-        )
-
-        mapView?.setCamera(newCamera, animated = true)
+        // A camera change inside a UIView animation block uses that block's duration.
+        suspendCancellableCoroutine { continuation ->
+            UIView.animateWithDuration(
+                duration = durationMillis / 1000.0,
+                animations = { map.setCamera(newCamera, animated = false) },
+                completion = { _ -> if (continuation.isActive) continuation.resume(Unit) }
+            )
+        }
     }
 
-    private fun zoomToDistanceFromBase(zoom: Float): Double {
-        // Calculate distance based on base distance, not current distance
-        // Adjust this formula based on your zoom scale
-        return baseDistance / (2.0.pow(zoom.toDouble() - 10.0)) // Assuming zoom 10 = base distance
+    public actual fun moveCamera(
+        latitude: Double?,
+        longitude: Double?,
+        bearing: Float?,
+        tilt: Float?,
+        zoom: Float?,
+    ) {
+        val map = mapView
+        if (map == null) {
+            // Not on screen yet: remember it as the starting position.
+            val current = currentPosition
+            currentPosition = current.copy(
+                target = KrossCoordinate(
+                    latitude ?: current.target.latitude,
+                    longitude ?: current.target.longitude
+                ),
+                zoom = zoom ?: current.zoom,
+                bearing = bearing ?: current.bearing,
+                tilt = tilt ?: current.tilt
+            )
+            return
+        }
+        map.setCamera(cameraFor(map, latitude, longitude, bearing, tilt, zoom), animated = false)
     }
-
 
     @OptIn(ExperimentalForeignApi::class)
-    internal fun setMapView(map: MKMapView) {
-        mapView = map
-        mapView?.setCamera(camera)
-        baseDistance = mapView?.camera?.centerCoordinateDistance ?: 15000.0
+    public actual suspend fun animateToBounds(
+        points: List<KrossCoordinate>,
+        paddingDp: Float,
+        durationMillis: Int,
+    ) {
+        val map = mapView ?: return
+        val (width, height) = map.bounds.useContents { size.width to size.height }
+        val screen = UIScreen.mainScreen.bounds.useContents { size.width to size.height }
+        val (center, zoom) = fitBounds(
+            points = points,
+            viewWidth = width.takeIf { it > 0.0 } ?: screen.first,
+            viewHeight = height.takeIf { it > 0.0 } ?: screen.second,
+            padding = paddingDp.toDouble()
+        ) ?: return
+        cameraFollow = false
+        this.tilt = 0f
+        animateCamera(center.latitude, center.longitude, 0f, 0f, zoom, durationMillis)
     }
 
+    internal fun attach(map: MKMapView) {
+        mapView = map
+        applyStart(map, position)
+    }
 
+    @OptIn(ExperimentalForeignApi::class)
+    private fun applyStart(map: MKMapView, start: KrossCameraPosition) {
+        // Zoom depends on the map's height; before the first layout it is only estimated.
+        pendingStart = if (map.bounds.useContents { size.height } > 0.0) null else start
+        map.setCamera(
+            cameraFor(
+                map,
+                start.target.latitude,
+                start.target.longitude,
+                start.bearing,
+                start.tilt,
+                start.zoom
+            ),
+            animated = false
+        )
+    }
+
+    internal fun detach() {
+        pendingStart = null
+        mapView = null
+    }
+
+    /** Called by the map delegate whenever the visible region changes. */
+    @OptIn(ExperimentalForeignApi::class)
+    internal fun updateFromMap(map: MKMapView) {
+        pendingStart?.let { start ->
+            if (map.bounds.useContents { size.height } > 0.0) {
+                applyStart(map, start)
+                return
+            }
+        }
+        val camera = map.camera
+        val (latitude, longitude) = camera.centerCoordinate.useContents { latitude to longitude }
+        currentPosition = KrossCameraPosition(
+            target = KrossCoordinate(latitude, longitude),
+            zoom = cameraDistanceToZoom(camera.centerCoordinateDistance, latitude, viewHeight(map)),
+            bearing = normalizeBearing(camera.heading.toFloat()),
+            tilt = camera.pitch.toFloat()
+        )
+    }
+
+    internal fun setMoving(moving: Boolean) {
+        this.moving = moving
+    }
+
+    @OptIn(ExperimentalForeignApi::class)
+    private fun cameraFor(
+        map: MKMapView,
+        latitude: Double?,
+        longitude: Double?,
+        bearing: Float?,
+        tilt: Float?,
+        zoom: Float?,
+    ): MKMapCamera {
+        val current = map.camera
+        val (currentLat, currentLng) =
+            current.centerCoordinate.useContents { this.latitude to this.longitude }
+        val targetLat = latitude ?: currentLat
+        val targetLng = longitude ?: currentLng
+        return MKMapCamera.cameraLookingAtCenterCoordinate(
+            centerCoordinate = CLLocationCoordinate2DMake(targetLat, targetLng),
+            fromDistance = zoom?.let { zoomToCameraDistance(it, targetLat, viewHeight(map)) }
+                ?: current.centerCoordinateDistance,
+            pitch = tilt?.toDouble() ?: current.pitch,
+            heading = bearing?.toDouble() ?: current.heading
+        )
+    }
 }
 
+/** Map height in points; before the first layout, the screen height is a close stand-in. */
 @OptIn(ExperimentalForeignApi::class)
+internal fun viewHeight(map: MKMapView): Double =
+    map.bounds.useContents { size.height }.takeIf { it > 0.0 }
+        ?: UIScreen.mainScreen.bounds.useContents { size.height }
+
 @Composable
-actual fun rememberKrossCameraPositionState(
+public actual fun rememberKrossCameraPositionState(
     latitude: Double,
     longitude: Double,
     zoom: Float,
     tilt: Float,
     bearing: Float,
     cameraFollow: Boolean
-): KrossCameraPositionState {
-    val state = remember {
-        val coordinate = CLLocationCoordinate2DMake(latitude, longitude)
-        val distance = zoomToDistance(zoom)
-
-        val camera = MKMapCamera.cameraLookingAtCenterCoordinate(
-            centerCoordinate = coordinate,
-            fromDistance = distance,
-            pitch = tilt.toDouble(),
-            heading = bearing.toDouble()
-        )
-        KrossCameraPositionState(
-            camera
-        ).apply {
-            this.cameraFollow = cameraFollow
-        }
+): KrossCameraPositionState = remember {
+    KrossCameraPositionState(
+        initialLatitude = latitude,
+        initialLongitude = longitude,
+        initialZoom = zoom,
+        initialBearing = bearing,
+        initialTilt = tilt,
+    ).apply {
+        this.cameraFollow = cameraFollow
     }
-    return state
 }
-fun zoomToDistance(zoom: Float): Double {
-    val baseDistance =  when {
-        zoom >= 20 -> 200.0       // was 170.0
-        zoom >= 19 -> 400.0       // was 340.0
-        zoom >= 18 -> 600.0       // was 500.0
-        zoom >= 17 -> 1200.0      // was 1000.0
-        zoom >= 16 -> 2400.0      // was 2000.0
-        zoom >= 15 -> 4800.0      // was 4000.0
-        zoom >= 14 -> 9600.0      // was 8000.0
-        zoom >= 13 -> 19200.0     // was 16000.0
-        zoom >= 12 -> 38400.0     // was 32000.0
-        zoom >= 11 -> 76800.0     // was 64000.0
-        zoom >= 10 -> 153600.0    // was 128000.0
-        zoom >= 9 -> 307200.0     // was 256000.0
-        zoom >= 8 -> 614400.0     // was 512000.0
-        zoom >= 7 -> 1228800.0    // was 1024000.0
-        zoom >= 6 -> 2457600.0    // was 2048000.0
-        zoom >= 5 -> 4915200.0    // was 4096000.0
-        zoom >= 4 -> 9830400.0    // was 8192000.0
-        zoom >= 3 -> 19660800.0   // was 16384000.0
-        zoom >= 2 -> 39321600.0   // was 32768000.0
-        zoom >= 1 -> 78643200.0   // was 65536000.0
-        else -> 157286400.0       // was 131072000.0
-    }
-    return baseDistance * 1.2
-}
-

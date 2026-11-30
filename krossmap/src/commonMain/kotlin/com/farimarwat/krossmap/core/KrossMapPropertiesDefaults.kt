@@ -3,18 +3,11 @@ package com.farimarwat.krossmap.core
 /**
  * Provides default values for [KrossMapProperties].
  */
-object KrossMapPropertiesDefaults {
+public object KrossMapPropertiesDefaults {
 
     /**
-     * Returns a [KrossMapProperties] object with all features enabled.
+     * Returns the default [KrossMapProperties]: every control and gesture enabled,
+     * traffic off (it costs data and battery, so it is opt-in).
      */
-    fun defaults(): KrossMapProperties = KrossMapProperties(
-        showTraffic = true,
-        showCompass = true,
-        showBuildings = true,
-        showPointOfInterest = true,
-        enableRotationGesture = true,
-        enableTiltGesture = true,
-        enableScrollGesture = true,
-    )
+    public fun defaults(): KrossMapProperties = KrossMapProperties()
 }

@@ -1,247 +1,174 @@
 package com.farimarwat.krossmap.core
 
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.viewinterop.UIKitView
-import kotlinx.cinterop.CValue
+import com.farimarwat.krossmap.model.KrossCameraPosition
+import com.farimarwat.krossmap.model.KrossCoordinate
+import com.farimarwat.krossmap.utils.zoomToCameraDistance
 import kotlinx.cinterop.ExperimentalForeignApi
-import kotlinx.cinterop.allocArray
-import kotlinx.cinterop.get
-import kotlinx.cinterop.memScoped
-import kotlinx.cinterop.useContents
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import platform.CoreLocation.CLLocationCoordinate2D
-import platform.CoreLocation.CLLocationCoordinate2DMake
+import platform.MapKit.MKMapCameraZoomDefault
+import platform.MapKit.MKMapCameraZoomRange
+import platform.MapKit.MKMapTypeHybrid
+import platform.MapKit.MKMapTypeSatellite
+import platform.MapKit.MKMapTypeStandard
 import platform.MapKit.MKMapView
-import platform.MapKit.MKPointAnnotation
-import platform.MapKit.MKPolyline
-import platform.MapKit.addOverlay
+import platform.MapKit.MKPointOfInterestFilter
 import platform.UIKit.UIColor
+import platform.UIKit.UIEdgeInsetsMake
+import platform.UIKit.UIUserInterfaceStyle
+
+/** MapKit's own inset for its logo, legal link and compass. */
+private const val BASE_MARGIN = 8.0
 
 @OptIn(ExperimentalForeignApi::class)
 @Composable
-actual fun KrossMap(
+public actual fun KrossMap(
     modifier: Modifier,
-    mapState: KrossMapState,
     cameraPositionState: KrossCameraPositionState,
     properties: KrossMapProperties,
-    mapSettings: @Composable () -> Unit
+    locationState: KrossLocationState?,
+    controls: List<KrossMapControl>,
+    contentPadding: PaddingValues,
+    onMapClick: ((KrossCoordinate) -> Unit)?,
+    onMapLongClick: ((KrossCoordinate) -> Unit)?,
+    onCameraIdle: ((KrossCameraPosition) -> Unit)?,
+    content: @Composable KrossMapScope.() -> Unit,
 ) {
-    val scope = rememberCoroutineScope()
-    val initialMarkers by remember {
-        derivedStateOf { mapState.markers.toList() }
+    val location = locationState ?: rememberKrossLocationState()
+    val registry = remember { MapContentRegistry() }
+    val mapDelegate = remember { MapViewDelegate() }
+    val nativeControls = remember { NativeMapControls() }
+    val gestures = remember { MapGestures() }
+    val mapView = remember { MKMapView().apply { delegate = mapDelegate } }
+
+    DisposableEffect(mapView) {
+        mapDelegate.attach(mapView, cameraPositionState)
+        cameraPositionState.attach(mapView)
+        nativeControls.attach(mapView)
+        gestures.attach(mapView)
+        gestures.onShapeTap = mapDelegate::handleShapeTap
+        onDispose {
+            gestures.detach()
+            nativeControls.detach()
+            mapDelegate.detach()
+            cameraPositionState.detach()
+        }
     }
 
-    val mapDelegate = remember { MapViewDelegate(mapState, cameraPositionState) }
-    val animationHelper = remember { MarkerAnimationHelper() }
+    // Event callbacks always call the latest lambdas.
+    SideEffect {
+        mapDelegate.onCameraIdle = onCameraIdle
+        gestures.onTap = onMapClick
+        gestures.onLongPress = onMapLongClick
+    }
 
-    val mapView = remember {
-        MKMapView().apply {
-            delegate = mapDelegate
+    val dark = when (properties.colorScheme) {
+        KrossMapColorScheme.System -> isSystemInDarkTheme()
+        KrossMapColorScheme.Light -> false
+        KrossMapColorScheme.Dark -> true
+    }
+    val showMyLocation = properties.showMyLocation && location.hasPermission
+
+    LaunchedEffect(mapView, properties, dark, showMyLocation) {
+        mapView.apply {
             showsTraffic = properties.showTraffic
             showsBuildings = properties.showBuildings
-            showsPointsOfInterest = properties.showPointOfInterest
             showsCompass = properties.showCompass
+            showsUserLocation = showMyLocation
             rotateEnabled = properties.enableRotationGesture
             pitchEnabled = properties.enableTiltGesture
             scrollEnabled = properties.enableScrollGesture
-        }
-    }
-
-    LaunchedEffect(Unit) {
-        cameraPositionState.setMapView(mapView)
-        mapDelegate.setMapView(mapView)
-    }
-    LaunchedEffect(mapState.currentLocation?.bearing, cameraPositionState.tilt) {
-        mapDelegate.updateMarkerTransforms()
-    }
-
-    LaunchedEffect(cameraPositionState.tilt){
-        println("Tilt changed: ${cameraPositionState.tilt}")
-        cameraPositionState.animateCamera(tilt = cameraPositionState.tilt)
-    }
-
-    val currentBearing by remember {
-        derivedStateOf {
-            mapState.currentLocation?.bearing ?: 0f
-        }
-    }
-    LaunchedEffect(currentBearing) {
-        scope.launch {
-            mapState.currentLocation?.let{
-                if (cameraPositionState.cameraFollow) {
-                    cameraPositionState.animateCamera(
-                        latitude = it.latitude,
-                        longitude = it.longitude,
-                        bearing = it.bearing,
-                    )
-                }
+            mapType = when (properties.mapType) {
+                KrossMapType.Satellite -> MKMapTypeSatellite
+                KrossMapType.Hybrid -> MKMapTypeHybrid
+                KrossMapType.Normal, KrossMapType.Terrain -> MKMapTypeStandard
             }
-        }
-    }
-
-
-    // Animated marker updates
-    LaunchedEffect(initialMarkers) {
-        initialMarkers.forEach { item ->
-            val currentAnnotations = mapView.annotations.filterIsInstance<MKPointAnnotation>()
-            val existingAnnotation = currentAnnotations.find { annotation ->
-                annotation.title() == item.title
-            }
-
-            val targetCoordinate = CLLocationCoordinate2DMake(
-                item.coordinate.latitude,
-                item.coordinate.longitude
-            )
-
-            if (existingAnnotation != null) {
-                // Animate existing annotation to new position
-                animationHelper.animateMarker(
-                    annotation = existingAnnotation,
-                    toCoordinate = targetCoordinate,
-                    duration = 1000L // 1 second in milliseconds
-                )
+            overrideUserInterfaceStyle = if (properties.colorScheme == KrossMapColorScheme.System) {
+                UIUserInterfaceStyle.UIUserInterfaceStyleUnspecified
+            } else if (dark) {
+                UIUserInterfaceStyle.UIUserInterfaceStyleDark
             } else {
-                // Add new annotation (no animation needed for new markers)
-                val annotation = MKPointAnnotation()
-                annotation.setCoordinate(targetCoordinate)
-                annotation.setTitle(item.title)
-                mapView.addAnnotation(annotation)
+                UIUserInterfaceStyle.UIUserInterfaceStyleLight
             }
+            val categories = properties.iosPointOfInterestCategories
+            pointOfInterestFilter = when {
+                !properties.showPointOfInterest -> MKPointOfInterestFilter.filterExcludingAllCategories
+                categories != null -> MKPointOfInterestFilter(includingCategories = categories.toList())
+                else -> null
+            }
+        }
+        // MapKit limits zoom by camera distance; convert at the current latitude.
+        val latitude = cameraPositionState.position.target.latitude
+        val height = viewHeight(mapView)
+        mapView.setCameraZoomRange(
+            MKMapCameraZoomRange(
+                minCenterCoordinateDistance = properties.maxZoom
+                    ?.let { zoomToCameraDistance(it, latitude, height) } ?: MKMapCameraZoomDefault,
+                maxCenterCoordinateDistance = properties.minZoom
+                    ?.let { zoomToCameraDistance(it, latitude, height) } ?: MKMapCameraZoomDefault,
+            ),
+            animated = false
+        )
+    }
+
+    // contentPadding moves MapKit's logo, legal link and compass, and the native controls.
+    val layoutDirection = LocalLayoutDirection.current
+    LaunchedEffect(mapView, contentPadding, layoutDirection) {
+        val ltr = layoutDirection == LayoutDirection.Ltr
+        val start = contentPadding.calculateStartPadding(layoutDirection)
+        val end = contentPadding.calculateEndPadding(layoutDirection)
+        mapView.layoutMargins = UIEdgeInsetsMake(
+            top = BASE_MARGIN + contentPadding.calculateTopPadding().value,
+            left = BASE_MARGIN + (if (ltr) start else end).value,
+            bottom = BASE_MARGIN + contentPadding.calculateBottomPadding().value,
+            right = BASE_MARGIN + (if (ltr) end else start).value,
+        )
+    }
+
+    // Keep MapKit in step with the declared content: add, update, animate and remove.
+    LaunchedEffect(mapView, registry) {
+        launch {
+            snapshotFlow { registry.markers.values.toList() }
+                .collect { markers -> mapDelegate.syncMarkers(markers, this@LaunchedEffect) }
+        }
+        launch {
+            snapshotFlow { registry.shapes.values.toList() }
+                .collect { shapes -> mapDelegate.syncShapes(shapes) }
         }
     }
 
-    LaunchedEffect(mapState.polylines) {
-        mapState.polylines.forEach { poly ->
-            val coordinates = poly.points.map {
-                CLLocationCoordinate2DMake(it.latitude, it.longitude)
-            }
+    KrossCameraEffects(location, cameraPositionState)
 
-            memScoped {
-                val coordinatesArray = allocArray<CLLocationCoordinate2D>(coordinates.size)
-                coordinates.forEachIndexed { index, coord ->
-                    coordinatesArray.get(index).latitude = coord.useContents { latitude }
-                    coordinatesArray.get(index).longitude = coord.useContents { longitude }
-                }
+    val controlSpecs = rememberControlSpecs(controls, location, cameraPositionState)
+    SideEffect { nativeControls.update(controlSpecs) }
 
-                val polyline = MKPolyline.polylineWithCoordinates(
-                    coords = coordinatesArray,
-                    count = coordinates.size.toULong(),
-                )
-                polyline.setTitle(poly.title)
-                mapView.addOverlay(polyline)
-            }
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier) {
         UIKitView(
             factory = { mapView },
-            update = { map -> },
-            modifier = modifier
+            modifier = Modifier.matchParentSize()
         )
-        Box(modifier = Modifier.align(Alignment.BottomEnd)) {
-            mapSettings()
+        // Content draws nothing in Compose: each item registers itself for the map.
+        CompositionLocalProvider(LocalMapRegistry provides registry) {
+            KrossMapScopeInstance.content()
         }
     }
 }
 
-@OptIn(ExperimentalForeignApi::class)
-class MarkerAnimationHelper {
-    private val activeAnimations = mutableSetOf<String>()
-
-    suspend fun animateMarker(
-        annotation: MKPointAnnotation,
-        toCoordinate: CValue<CLLocationCoordinate2D>,
-        duration: Long
-    ) {
-        val annotationId = annotation.title() ?: "unknown"
-
-        // Prevent multiple animations for the same marker
-        if (activeAnimations.contains(annotationId)) {
-            return
-        }
-
-        activeAnimations.add(annotationId)
-
-        try {
-            val fromCoordinate = annotation.coordinate()
-
-            // Animation parameters
-            val frameCount = 60 // 60 frames for 1 second at 60fps
-            val frameDuration = duration / frameCount
-
-            repeat(frameCount) { frame ->
-                val progress = (frame + 1).toFloat() / frameCount
-                val easedProgress = easeInOut(progress)
-
-                val interpolatedCoordinate = interpolateCoordinates(
-                    fromCoordinate,
-                    toCoordinate,
-                    easedProgress.toDouble()
-                )
-
-                annotation.setCoordinate(interpolatedCoordinate)
-
-                if (frame < frameCount - 1) {
-                    delay(frameDuration)
-                }
-            }
-
-            // Ensure final position is exact
-            annotation.setCoordinate(toCoordinate)
-
-        } finally {
-            activeAnimations.remove(annotationId)
-        }
-    }
-
-    private fun easeInOut(t: Float): Float {
-        return if (t < 0.5f) {
-            2f * t * t
-        } else {
-            -1f + (4f - 2f * t) * t
-        }
-    }
-
-    private fun interpolateCoordinates(
-        from: CValue<CLLocationCoordinate2D>,
-        to: CValue<CLLocationCoordinate2D>,
-        progress: Double
-    ): CValue<CLLocationCoordinate2D> {
-        return from.useContents {
-            val fromLat = latitude
-            val fromLng = longitude
-
-            to.useContents {
-                val toLat = latitude
-                val toLng = longitude
-
-                val interpolatedLat = fromLat + (toLat - fromLat) * progress
-                val interpolatedLng = fromLng + (toLng - fromLng) * progress
-
-                CLLocationCoordinate2DMake(interpolatedLat, interpolatedLng)
-            }
-        }
-    }
-}
-
-fun Color.toUIColor(): UIColor {
-    val red = this.red.toDouble()
-    val green = this.green.toDouble()
-    val blue = this.blue.toDouble()
-    val alpha = this.alpha.toDouble()
-
-    return UIColor.colorWithRed(red, green, blue, alpha)
-}
+internal fun Color.toUIColor(): UIColor =
+    UIColor.colorWithRed(red.toDouble(), green.toDouble(), blue.toDouble(), alpha.toDouble())

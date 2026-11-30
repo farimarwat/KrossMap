@@ -1,3 +1,3 @@
 package com.farimarwat.krossmap
 
-actual fun platform() = "iOS"
+internal actual fun platform(): String = "iOS"

@@ -1,3 +1,3 @@
 package com.farimarwat.krossmap
 
-expect fun platform(): String
+internal expect fun platform(): String

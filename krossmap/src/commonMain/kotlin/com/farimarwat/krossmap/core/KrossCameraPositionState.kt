@@ -1,29 +1,41 @@
 package com.farimarwat.krossmap.core
 
 import androidx.compose.runtime.Composable
+import com.farimarwat.krossmap.model.KrossCameraPosition
+import com.farimarwat.krossmap.model.KrossCoordinate
 
 /**
  * A multiplatform representation of a map camera controller and its state.
  *
- * This class provides camera properties like tilt and follow behavior,
- * and exposes a method to animate the camera to a new position with optional
- * bearing, tilt, and zoom parameters.
+ * Read [position] and [isMoving] to observe the camera (both are Compose state, so reading them
+ * recomposes when they change), and use [animateCamera], [moveCamera] or [animateToBounds]
+ * to move it.
  *
  * This is an `expect` class and should have platform-specific implementations.
  */
-expect class KrossCameraPositionState {
+public expect class KrossCameraPositionState {
 
     /**
-     * The tilt angle of the camera, in degrees.
+     * The tilt the camera is asked to use, in degrees. Changing it animates the camera.
      * A tilt of 0 is directly overhead, while higher values represent angled views.
      */
-    var tilt: Float
+    public var tilt: Float
 
     /**
-     * Whether the camera should follow the user's or marker's movement automatically.
-     * When true, user interactions like dragging the map may reset camera position.
+     * Whether the camera should follow [KrossLocationState.currentLocation] automatically, moving to
+     * each new position and turning to its bearing. Dragging the map turns it off, as in
+     * Google Maps and Apple Maps.
      */
-    var cameraFollow: Boolean
+    public var cameraFollow: Boolean
+
+    /**
+     * The camera's current position, updated continuously while it moves
+     * (by animation or by the user).
+     */
+    public val position: KrossCameraPosition
+
+    /** Whether the camera is moving right now, by animation or by a user gesture. */
+    public val isMoving: Boolean
 
     /**
      * Animates the camera to the specified location and orientation.
@@ -32,16 +44,44 @@ expect class KrossCameraPositionState {
      * @param longitude The target longitude to move to. If null, the longitude remains unchanged.
      * @param bearing The new direction (in degrees) the camera should face. If null, bearing is unchanged.
      * @param tilt The desired tilt angle for the camera. If null, tilt remains unchanged.
-     * @param zoom The zoom level to apply. If null, the current zoom remains unchanged.
+     * @param zoom The zoom level to apply, using Google Maps zoom levels on both platforms
+     * (iOS converts it to an equivalent MapKit camera distance). If null, the current zoom remains unchanged.
      * @param durationMillis The duration of the animation in milliseconds. Default is 1000ms.
+     * 0 or less moves the camera without animation.
+     *
+     * Suspends until the animation finishes.
      */
-    suspend fun animateCamera(
+    public suspend fun animateCamera(
         latitude: Double? = null,
         longitude: Double? = null,
         bearing: Float? = null,
         tilt: Float? = null,
         zoom: Float? = null,
         durationMillis: Int = 1000
+    )
+
+    /**
+     * Moves the camera at once, without animation. Null values keep the current value.
+     */
+    public fun moveCamera(
+        latitude: Double? = null,
+        longitude: Double? = null,
+        bearing: Float? = null,
+        tilt: Float? = null,
+        zoom: Float? = null,
+    )
+
+    /**
+     * Animates the camera so all [points] are visible, north up and flat (2D), with [paddingDp]
+     * of space on every side. Turns [cameraFollow] off, since following would move away again.
+     * Does nothing if [points] is empty.
+     *
+     * Suspends until the animation finishes.
+     */
+    public suspend fun animateToBounds(
+        points: List<KrossCoordinate>,
+        paddingDp: Float = 48f,
+        durationMillis: Int = 1000,
     )
 }
 
@@ -62,7 +102,7 @@ expect class KrossCameraPositionState {
  * @return A remembered [KrossCameraPositionState] instance tied to the composition lifecycle.
  */
 @Composable
-expect fun rememberKrossCameraPositionState(
+public expect fun rememberKrossCameraPositionState(
     latitude: Double,
     longitude: Double,
     zoom: Float = 0f,
@@ -70,4 +110,3 @@ expect fun rememberKrossCameraPositionState(
     bearing: Float = 0f,
     cameraFollow: Boolean = true
 ): KrossCameraPositionState
-

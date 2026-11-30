@@ -1,103 +1,87 @@
 package com.farimarwat.krossmap.core
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshots.SnapshotStateList
 import com.farimarwat.krossmap.model.KrossCoordinate
 import com.farimarwat.krossmap.model.KrossMarker
 import com.farimarwat.krossmap.model.KrossPolyLine
 
+private const val MIGRATION =
+    "Declare markers and shapes inside KrossMap { Marker(...); Polyline(...) }, " +
+        "and use rememberKrossLocationState() for location. See the README migration guide."
+
 /**
- * Maintains the interactive state of the KrossMap, including current user location,
- * marker and polyline management, and location update control.
+ * The 1.x state holder: a list of markers and polylines plus the device location.
  *
- * This is an `expect` class and must be implemented per platform.
+ * In 2.0, put [Marker] and [Polyline] directly inside `KrossMap { }` and use
+ * [KrossLocationState] for location. This class keeps working as a thin wrapper.
  */
-expect class KrossMapState {
+@Deprecated(MIGRATION)
+public class KrossMapState internal constructor(
+    /** The location this state wraps; pass it to the 2.0 API while migrating. */
+    public val locationState: KrossLocationState
+) {
+    /**
+     * The current location of the user/device, if available.
+     * Its [KrossCoordinate.bearing] is the direction of travel.
+     */
+    public val currentLocation: KrossCoordinate? get() = locationState.currentLocation
 
-     /**
-      * The current location of the user/device, if available.
-      */
-     var currentLocation: KrossCoordinate?
+    /** The last location problem, or null when location is working. */
+    public val locationError: KrossLocationError? get() = locationState.locationError
 
-     /**
-      * The list of markers currently displayed on the map.
-      */
-     internal val markers: SnapshotStateList<KrossMarker>
+    /** Whether continuous location updates are on. */
+    public val isLocationUpdating: Boolean get() = locationState.isUpdating
 
-     /**
-      * The list of polylines currently drawn on the map.
-      */
-     internal val polylines: SnapshotStateList<KrossPolyLine>
+    internal val markers: SnapshotStateList<KrossMarker> = mutableStateListOf()
+    internal val polylines: SnapshotStateList<KrossPolyLine> = mutableStateListOf()
 
-     /**
-      * Indicates whether a current location request has been initiated.
-      */
-     internal var currentLocationRequested: Boolean
+    /** Called on every location update. */
+    public var onUpdateLocation: (KrossCoordinate) -> Unit = { }
 
-     /**
-      * The previous location coordinate before the current one.
-      */
-     internal var previousCoordinates: KrossCoordinate?
+    init {
+        locationState.onFix = { onUpdateLocation(it) }
+    }
 
-     /**
-      * A callback function that is triggered when the user location is updated.
-      *
-      * @param KrossCoordinate The new location.
-      */
-     var onUpdateLocation: (KrossCoordinate) -> Unit
+    /** Adds a marker, or updates the marker with the same [KrossMarker.id] (animated). */
+    public fun addOrUpdateMarker(marker: KrossMarker) {
+        val index = markers.indexOfFirst { it.id == marker.id }
+        if (index != -1) markers[index] = marker else markers.add(marker)
+    }
 
-     /**
-      * Adds a new marker to the map or updates an existing one if it already exists.
-      *
-      * @param marker The marker to add or update.
-      */
-     fun addOrUpdateMarker(marker: KrossMarker)
+    /** Removes the marker with the same [KrossMarker.id]. */
+    public fun removeMarker(marker: KrossMarker) {
+        markers.removeAll { it.id == marker.id }
+    }
 
-     /**
-      * Removes a specified marker from the map.
-      *
-      * @param marker The marker to remove.
-      */
-     fun removeMarker(marker: KrossMarker)
+    /** Adds a polyline; one with the same [KrossPolyLine.id] is replaced. */
+    public fun addPolyLine(polyLine: KrossPolyLine) {
+        val index = polylines.indexOfFirst { it.id == polyLine.id }
+        if (index != -1) polylines[index] = polyLine else polylines.add(polyLine)
+    }
 
-     /**
-      * Adds a new polyline to the map.
-      *
-      * @param polyLine The polyline to add.
-      */
-     fun addPolyLine(polyLine: KrossPolyLine)
+    /** Removes the polyline with the same [KrossPolyLine.id]. */
+    public fun removePolyLine(polyline: KrossPolyLine) {
+        polylines.removeAll { it.id == polyline.id }
+    }
 
-     /**
-      * Removes a specified polyline from the map.
-      *
-      * @param polyline The polyline to remove.
-      */
-     fun removePolyLine(polyline: KrossPolyLine)
+    /** See [KrossLocationState.requestCurrentLocation]. */
+    public fun requestCurrentLocation(): Unit = locationState.requestCurrentLocation()
 
-     /**
-      * Requests the device's current location once.
-      *
-      * This method will internally start and stop location updates automatically.
-      */
-     fun requestCurrentLocation()
+    /** See [KrossLocationState.startUpdates]. */
+    public fun startLocationUpdate(): Unit = locationState.startUpdates()
 
-     /**
-      * Begins continuous location updates.
-      */
-     fun startLocationUpdate()
-
-     /**
-      * Stops ongoing location updates.
-      */
-     fun stopLocationUpdate()
+    /** See [KrossLocationState.stopUpdates]. */
+    public fun stopLocationUpdate(): Unit = locationState.stopUpdates()
 }
 
-/**
- * Composable function that remembers and provides a [KrossMapState] instance
- * across recompositions. This state object is responsible for managing
- * the map's interactive behaviors such as markers, polylines, and location updates.
- *
- * @return A retained instance of [KrossMapState] for map control and interaction.
- */
+/** Remembers a 1.x [KrossMapState]. */
+@Suppress("DEPRECATION")
+@Deprecated(MIGRATION, ReplaceWith("rememberKrossLocationState()"))
 @Composable
-expect fun rememberKrossMapState(): KrossMapState
+public fun rememberKrossMapState(): KrossMapState {
+    val location = rememberKrossLocationState()
+    return remember(location) { KrossMapState(location) }
+}
